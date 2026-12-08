@@ -1,0 +1,87 @@
+{
+  "name": "datocms-plugin-paymos",
+  "version": "1.0.0",
+  "description": "Official Paymos custodial crypto payment gateway plugin for DatoCMS — configure USDT, USDC, USD1, DAI, and gold-backed XAUT checkout blocks, preview invoices via your HTTPS signing proxy, and verify Paymos webhooks.",
+  "license": "MIT",
+  "private": false,
+  "type": "module",
+  "homepage": "https://paymos.io/docs/overview",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Paymos-labs/datocms-paymos.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Paymos-labs/datocms-paymos/issues"
+  },
+  "author": "Paymos Labs <support@paymos.io>",
+  "keywords": [
+    "datocms",
+    "datocms-plugin",
+    "payments",
+    "crypto",
+    "stablecoins",
+    "usdt",
+    "usdc",
+    "paymos",
+    "invoices",
+    "webhooks"
+  ],
+  "datoCmsPlugin": {
+    "title": "Paymos Crypto Payments",
+    "coverImage": "docs/cover.png",
+    "previewImage": "docs/preview.png",
+    "entryPoint": "dist/index.html",
+    "permissions": []
+  },
+  "files": [
+    "dist",
+    "docs/cover.png",
+    "docs/preview.png",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    "./server": {
+      "types": "./dist/server/server.d.ts",
+      "import": "./dist/server/server.js"
+    },
+    "./protocol": {
+      "types": "./dist/server/protocol.d.ts",
+      "import": "./dist/server/protocol.js"
+    },
+    "./catalog": {
+      "types": "./dist/server/catalog.d.ts",
+      "import": "./dist/server/catalog.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && tsc -p tsconfig.server.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
+  },
+  "dependencies": {
+    "datocms-plugin-sdk": "^2.5.0",
+    "datocms-react-ui": "^2.5.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11",
+    "vitest": "^3.0.5"
+  }
+}

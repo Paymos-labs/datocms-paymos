@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes to `datocms-plugin-paymos` are documented in this file.
+
+## [1.0.0] - 2026-12-08
+
+### Added
+- DatoCMS Marketplace plugin bundle (`dist/index.html` with relative `./` base) and visuals (`docs/cover.png`, `docs/preview.png`).
+- **Config Screen (`renderConfigScreen`)**: Configure Paymos environment (`sandbox` / `production`), strict HTTPS backend checkout proxy URL (never storing raw Paymos API or webhook secrets in DatoCMS parameters), default currency (`USDT`, `USDC`, `USD1`, `DAI`, gold-backed `XAUT`, or fiat currencies like `USD`/`EUR`), default deposit network, and optional webhook endpoint display URL.
+- **Manual JSON Field Extension (`paymos_payment_widget`)**: Configure per-record Paymos payment checkout blocks (pricing mode fiat/crypto, positive decimal amount, allowlisted assets and 13 mainnet deposit networks with deposit-only indicator for `NEAR` and `SUI`, 0–100% processing fee pass-through, product title, description, order prefix, and environment override).
+- **Item Form Sidebar Panel (`paymos_payment_sidebar`)**: Inspect payment blocks attached to the active CMS record and trigger live or sandbox checkout invoice creation through the merchant's HTTPS signing proxy with explicit timeout, bounded response size, and pinned `pay.paymos.io` / `checkout.paymos.io` link validation.
+- **Companion Server & Protocol Modules (`datocms-plugin-paymos/server`, `datocms-plugin-paymos/protocol`)**: Zero-dependency Web Crypto HMAC-SHA256 request signing (`signRequest`), fail-closed dual-`v1` webhook verification (`verifyWebhookSignature`), strict anti-SSRF `validateProxyUrl`, `PaymosServerClient`, `createPaymosInvoiceProxyHandler`, and `createPaymosWebhookHandler`.

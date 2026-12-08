@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["20", "22"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - name: Verify DatoCMS Marketplace bundle and tarball files
+        run: |
+          test -f dist/index.html
+          test -f dist/server/catalog.js
+          test -f dist/server/catalog.d.ts
+          test -f dist/server/protocol.js
+          test -f dist/server/protocol.d.ts
+          test -f dist/server/server.js
+          test -f dist/server/server.d.ts
+          test -z "$(find dist -name '*.map')"
+          test -f docs/cover.png
+          test -f docs/preview.png
+          npm pack --dry-run
