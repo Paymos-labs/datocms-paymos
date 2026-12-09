@@ -1,6 +1,7 @@
 import type { PaymosDepositNetwork, PaymosEnvironment } from "./catalog.js";
 import {
   isValidPaymosCheckoutUrl,
+  sanitizeErrorMessage,
   validateExternalOrderId,
   validatePaymentBlock,
   validateProxyUrl,
@@ -49,17 +50,104 @@ export interface ProxyInvoiceResult {
 export class PaymosProxyClientError extends Error {
   readonly code: string;
   readonly status?: number;
+  readonly title?: string;
 
-  constructor(code: string, message: string, status?: number) {
+  constructor(code: string, message: string, status?: number, title?: string) {
     super(message);
     this.name = "PaymosProxyClientError";
     this.code = code;
     this.status = status;
+    this.title = title;
   }
 }
 
 const HEADER_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const SECRET_LIKE_CODE_RE = /(?:(?:pk|rk|sk)_(?:live|test)_|whsec_)/i;
+const RESERVED_CLIENT_ERROR_CODES = new Set(["aborted"]);
+
+function normalizeProxyErrorCode(candidate: unknown): string | undefined {
+  if (typeof candidate !== "string") return undefined;
+  const trimmed = candidate.trim();
+  if (
+    !SAFE_ERROR_CODE_RE.test(trimmed) ||
+    SECRET_LIKE_CODE_RE.test(trimmed) ||
+    RESERVED_CLIENT_ERROR_CODES.has(trimmed.toLowerCase())
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function parseProxyErrorBody(
+  rawText: string,
+  status: number,
+): { readonly code: string; readonly message: string; readonly title?: string } {
+  const fallbackMessage = `Checkout proxy returned HTTP ${status}.`;
+  let code = "proxy_http_error";
+  let message = fallbackMessage;
+  let title: string | undefined;
+
+  try {
+    const parsed: unknown = JSON.parse(rawText);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+
+      // RFC 9457 ProblemDetails fields (primary)
+      const problemTitle =
+        typeof record.title === "string" ? sanitizeErrorMessage(record.title, [], 120) : "";
+      if (problemTitle !== "") {
+        title = problemTitle;
+      }
+
+      const problemDetail =
+        typeof record.detail === "string" ? sanitizeErrorMessage(record.detail, [], 240) : "";
+      const problemCode = normalizeProxyErrorCode(record.code);
+
+      if (problemCode !== undefined) {
+        code = problemCode;
+      }
+
+      if (problemDetail !== "") {
+        message = problemDetail;
+      } else if (problemTitle !== "") {
+        message = problemTitle;
+      } else {
+        // Graceful fallback for custom merchant proxies returning legacy { error: ... } or { message: ... }
+        const legacyError = record.error;
+        if (legacyError !== null && typeof legacyError === "object" && !Array.isArray(legacyError)) {
+          const legacyRecord = legacyError as Record<string, unknown>;
+          const legacyCode = normalizeProxyErrorCode(legacyRecord.code);
+          if (code === "proxy_http_error" && legacyCode !== undefined) {
+            code = legacyCode;
+          }
+          const legacyMsg =
+            typeof legacyRecord.message === "string"
+              ? sanitizeErrorMessage(legacyRecord.message, [], 240)
+              : "";
+          if (legacyMsg !== "") {
+            message = legacyMsg;
+          }
+        } else if (typeof legacyError === "string") {
+          const legacyMsg = sanitizeErrorMessage(legacyError, [], 240);
+          if (legacyMsg !== "") {
+            message = legacyMsg;
+          }
+        } else if (typeof record.message === "string") {
+          const legacyMsg = sanitizeErrorMessage(record.message, [], 240);
+          if (legacyMsg !== "") {
+            message = legacyMsg;
+          }
+        }
+      }
+    }
+  } catch {
+    // Keep generic error message without leaking raw upstream text
+  }
+
+  return { code, message, title };
+}
 
 async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) {
@@ -130,7 +218,7 @@ function buildProxyHeaders(input: ProxyInvoiceRequestInput): Record<string, stri
   }
 
   headers["Content-Type"] = "application/json";
-  headers.Accept = "application/json";
+  headers.Accept = "application/json, application/problem+json";
   return headers;
 }
 
@@ -274,17 +362,13 @@ export async function requestInvoiceViaProxy(
   }
 
   if (!response.ok) {
-    let message = `Checkout proxy returned HTTP ${response.status}.`;
-    try {
-      const parsedError = JSON.parse(rawText) as { error?: { message?: string }; message?: string };
-      const detail = parsedError.error?.message ?? parsedError.message;
-      if (typeof detail === "string" && detail.trim() !== "") {
-        message = detail.trim().slice(0, 240);
-      }
-    } catch {
-      // Keep generic error message without leaking raw upstream text
-    }
-    throw new PaymosProxyClientError("proxy_http_error", message, response.status);
+    const parsedError = parseProxyErrorBody(rawText, response.status);
+    throw new PaymosProxyClientError(
+      parsedError.code,
+      parsedError.message,
+      response.status,
+      parsedError.title,
+    );
   }
 
   let parsed: unknown;

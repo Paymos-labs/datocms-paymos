@@ -4,6 +4,7 @@ import {
   PaymosProxyClientError,
   requestInvoiceViaProxy,
 } from "../src/paymos/proxyClient.js";
+import { createPaymosInvoiceProxyHandler } from "../src/paymos/server.js";
 
 const VALID_BLOCK: PaymentBlockConfig = {
   enabled: true,
@@ -215,5 +216,172 @@ describe("Browser proxy client (src/paymos/proxyClient.ts)", () => {
     ).rejects.toSatisfy(
       (err: unknown) => err instanceof PaymosProxyClientError && err.code === "timeout",
     );
+  });
+
+  it("parses RFC 9457 ProblemDetails (detail, title, code, status) including live server handler responses, and falls back gracefully on legacy shapes", async () => {
+    // End-to-end against real createPaymosInvoiceProxyHandler returning 401 RFC 9457 ProblemDetails
+    const serverHandler = createPaymosInvoiceProxyHandler({
+      apiKey: "pk_test_key",
+      apiSecret: "sk_test_secret",
+      projectId: "prj_1",
+      authorizeRequest: () => false,
+    });
+    const liveProxyFetch: typeof globalThis.fetch = (input, init) =>
+      serverHandler(new Request(String(input), init));
+
+    await expect(
+      requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: liveProxyFetch,
+      }),
+    ).rejects.toMatchObject({
+      name: "PaymosProxyClientError",
+      code: "unauthorized",
+      message: "Proxy request is not authorized.",
+      title: "Unauthorized",
+      status: 401,
+    });
+
+    // RFC 9457 with detail + title + code
+    const problemFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "https://paymos.io/docs/errors/codes#invoice_amount_below_minimum",
+          title: "Bad Request",
+          status: 400,
+          detail: "Invoice amount is below the minimum allowed by Paymos.",
+          code: "invoice_amount_below_minimum",
+        }),
+        { status: 400, headers: { "Content-Type": "application/problem+json; charset=utf-8" } },
+      );
+
+    await expect(
+      requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: problemFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "invoice_amount_below_minimum",
+      message: "Invoice amount is below the minimum allowed by Paymos.",
+      title: "Bad Request",
+      status: 400,
+    });
+
+    // RFC 9457 with title + code only (no detail) falls back to title
+    const titleOnlyFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "https://paymos.io/docs/errors/codes#rate_limited",
+          title: "Too Many Requests",
+          status: 429,
+          code: "rate_limited",
+        }),
+        { status: 429, headers: { "Content-Type": "application/problem+json" } },
+      );
+
+    await expect(
+      requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: titleOnlyFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "rate_limited",
+      message: "Too Many Requests",
+      title: "Too Many Requests",
+      status: 429,
+    });
+
+    // Legacy custom merchant proxy sending { error: { code, message } }
+    const legacyObjFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ error: { code: "custom_denied", message: "Custom proxy denied." } }),
+        { status: 403, headers: { "Content-Type": "application/json" } },
+      );
+
+    await expect(
+      requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: legacyObjFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "custom_denied",
+      message: "Custom proxy denied.",
+      status: 403,
+    });
+
+    // Legacy custom proxy sending { error: "String error" }
+    const legacyStrFetch: typeof globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: "Maintenance window active." }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    await expect(
+      requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: legacyStrFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "proxy_http_error",
+      message: "Maintenance window active.",
+      status: 503,
+    });
+
+    // Non-JSON HTML gateway page never leaks raw markup
+    const htmlFetch: typeof globalThis.fetch = async () =>
+      new Response("<html><body>502 Bad Gateway stack trace</body></html>", {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      });
+
+    await expect(
+      requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: htmlFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "proxy_http_error",
+      message: "Checkout proxy returned HTTP 502.",
+      status: 502,
+    });
+
+    // Reserved client code "aborted" and leaked secret patterns in custom proxy error are neutralized
+    const spoofedFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: "aborted",
+          detail: "Proxy leaked sk_live_secret_12345 and whsec_abc123",
+        }),
+        { status: 500, headers: { "Content-Type": "application/problem+json" } },
+      );
+
+    try {
+      await requestInvoiceViaProxy({
+        proxyUrl: "https://shop.example.com/api/paymos/checkout",
+        environment: "sandbox",
+        block: VALID_BLOCK,
+        fetch: spoofedFetch,
+      });
+      expect.unreachable("Expected PaymosProxyClientError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(PaymosProxyClientError);
+      const clientErr = err as PaymosProxyClientError;
+      expect(clientErr.code).toBe("proxy_http_error");
+      expect(clientErr.status).toBe(500);
+      expect(clientErr.message).not.toContain("sk_live_secret_12345");
+      expect(clientErr.message).not.toContain("whsec_abc123");
+    }
   });
 });

@@ -278,6 +278,235 @@ function buildCorsHeaders(
   };
 }
 
+const PAYMOS_PROBLEM_TYPE_BASE = "https://paymos.io/docs/errors/codes#";
+
+export interface PaymosProblemDetails {
+  readonly type: string;
+  readonly title: string;
+  readonly status: number;
+  readonly detail: string;
+  readonly code: string;
+}
+
+interface MappedProblem {
+  readonly status: number;
+  readonly title: string;
+  readonly code: string;
+  readonly detail: string;
+}
+
+function httpStatusTitle(status: number): string {
+  switch (status) {
+    case 400:
+      return "Bad Request";
+    case 401:
+      return "Unauthorized";
+    case 403:
+      return "Forbidden";
+    case 404:
+      return "Not Found";
+    case 405:
+      return "Method Not Allowed";
+    case 409:
+      return "Conflict";
+    case 413:
+      return "Payload Too Large";
+    case 422:
+      return "Unprocessable Content";
+    case 429:
+      return "Too Many Requests";
+    case 500:
+      return "Internal Server Error";
+    case 502:
+      return "Bad Gateway";
+    case 503:
+      return "Service Unavailable";
+    case 504:
+      return "Gateway Timeout";
+    default:
+      return status >= 500 ? "Bad Gateway" : "Bad Request";
+  }
+}
+
+const UPSTREAM_CODE_PROBLEM_MAP: Readonly<
+  Record<string, { readonly status?: number; readonly code: string; readonly detail: string }>
+> = {
+  redirect_blocked: {
+    status: 502,
+    code: "redirect_blocked",
+    detail: "Unexpected redirect from Paymos API.",
+  },
+  invalid_upstream_json: {
+    status: 502,
+    code: "invalid_upstream_json",
+    detail: "Paymos API returned invalid JSON.",
+  },
+  payload_too_large: {
+    status: 502,
+    code: "upstream_response_too_large",
+    detail: "Paymos API response exceeded the maximum allowed size.",
+  },
+  validation_failed: {
+    code: "validation_failed",
+    detail: "Paymos API rejected the invoice parameters.",
+  },
+  invoice_amount_below_minimum: {
+    code: "invoice_amount_below_minimum",
+    detail: "Invoice amount is below the minimum allowed by Paymos.",
+  },
+  invoice_amount_above_maximum: {
+    code: "invoice_amount_above_maximum",
+    detail: "Invoice amount exceeds the maximum allowed by Paymos.",
+  },
+  amount_too_many_decimals: {
+    code: "amount_too_many_decimals",
+    detail: "Invoice amount has too many decimal places.",
+  },
+  unsupported_currency: {
+    code: "unsupported_currency",
+    detail: "Requested currency is not supported for this Paymos project.",
+  },
+  unsupported_network: {
+    code: "unsupported_network",
+    detail: "Requested deposit network is not supported for this Paymos project.",
+  },
+  idempotency_conflict: {
+    code: "idempotency_conflict",
+    detail: "An invoice with this external order ID already exists with different parameters.",
+  },
+  invoice_idempotency_conflict: {
+    code: "invoice_idempotency_conflict",
+    detail: "An invoice with this external order ID already exists with different parameters.",
+  },
+  rate_limited: {
+    code: "rate_limited",
+    detail: "Paymos API rate limit exceeded. Retry shortly.",
+  },
+  unauthorized: {
+    code: "upstream_unauthorized",
+    detail: "Paymos API authentication failed.",
+  },
+  forbidden: {
+    code: "upstream_forbidden",
+    detail: "Paymos API refused the request for this project.",
+  },
+  payment_key_required: {
+    code: "upstream_forbidden",
+    detail: "Paymos API requires a Payment API key for invoice creation.",
+  },
+  merchant_suspended: {
+    code: "merchant_suspended",
+    detail: "Paymos merchant account cannot accept invoices right now.",
+  },
+  project_not_found: {
+    code: "project_not_found",
+    detail: "Configured Paymos project was not found.",
+  },
+};
+
+const UPSTREAM_STATUS_PROBLEM_MAP: Readonly<
+  Record<number, { readonly code: string; readonly detail: string }>
+> = {
+  400: {
+    code: "upstream_bad_request",
+    detail: "Paymos API rejected the invoice request.",
+  },
+  401: {
+    code: "upstream_unauthorized",
+    detail: "Paymos API authentication failed.",
+  },
+  403: {
+    code: "upstream_forbidden",
+    detail: "Paymos API refused the invoice request.",
+  },
+  404: {
+    code: "upstream_not_found",
+    detail: "Paymos API resource was not found.",
+  },
+  409: {
+    code: "upstream_conflict",
+    detail: "Paymos API reported an invoice conflict.",
+  },
+  422: {
+    code: "validation_failed",
+    detail: "Paymos API rejected the invoice parameters.",
+  },
+  429: {
+    code: "rate_limited",
+    detail: "Paymos API rate limit exceeded. Retry shortly.",
+  },
+  500: {
+    code: "upstream_error",
+    detail: "Unable to create Paymos invoice.",
+  },
+  502: {
+    code: "upstream_error",
+    detail: "Unable to create Paymos invoice.",
+  },
+  503: {
+    code: "upstream_unavailable",
+    detail: "Paymos API is temporarily unavailable.",
+  },
+  504: {
+    code: "upstream_timeout",
+    detail: "Paymos API timed out.",
+  },
+};
+
+function mapUpstreamServerError(error: PaymosServerError): MappedProblem {
+  const status = error.status >= 400 && error.status < 600 ? error.status : 502;
+  if (Object.prototype.hasOwnProperty.call(UPSTREAM_CODE_PROBLEM_MAP, error.code)) {
+    const mapped = UPSTREAM_CODE_PROBLEM_MAP[error.code]!;
+    const effectiveStatus = mapped.status ?? status;
+    return {
+      status: effectiveStatus,
+      title: httpStatusTitle(effectiveStatus),
+      code: mapped.code,
+      detail: mapped.detail,
+    };
+  }
+  if (Object.prototype.hasOwnProperty.call(UPSTREAM_STATUS_PROBLEM_MAP, status)) {
+    const fallback = UPSTREAM_STATUS_PROBLEM_MAP[status]!;
+    return {
+      status,
+      title: httpStatusTitle(status),
+      code: fallback.code,
+      detail: fallback.detail,
+    };
+  }
+  return {
+    status,
+    title: httpStatusTitle(status),
+    code: "upstream_error",
+    detail: "Unable to create Paymos invoice.",
+  };
+}
+
+function problemResponse(
+  status: number,
+  title: string,
+  code: string,
+  detail: string,
+  extraHeaders?: Record<string, string>,
+): Response {
+  const body: PaymosProblemDetails = {
+    type: `${PAYMOS_PROBLEM_TYPE_BASE}${code}`,
+    title,
+    status,
+    detail,
+    code,
+  };
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/problem+json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
+    },
+  });
+}
+
 function jsonResponse(
   body: unknown,
   status: number,
@@ -288,6 +517,7 @@ function jsonResponse(
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
       ...extraHeaders,
     },
   });
@@ -628,8 +858,6 @@ export function createPaymosInvoiceProxyHandler(
     clock: options.clock,
   });
 
-  const secretsToRedact = [options.apiSecret, options.apiKey];
-
   return async (request: Request): Promise<Response> => {
     const requestOrigin = request.headers.get("origin");
     const corsHeaders = buildCorsHeaders(requestOrigin, allowedOriginSet);
@@ -641,9 +869,11 @@ export function createPaymosInvoiceProxyHandler(
       requestOrigin !== null &&
       !allowedOriginSet.has(requestOrigin)
     ) {
-      return jsonResponse(
-        { error: { code: "origin_forbidden", message: "Request origin is not permitted." } },
+      return problemResponse(
         403,
+        "Forbidden",
+        "origin_forbidden",
+        "Request origin is not permitted.",
       );
     }
 
@@ -652,9 +882,11 @@ export function createPaymosInvoiceProxyHandler(
     }
 
     if (request.method !== "POST") {
-      return jsonResponse(
-        { error: { code: "method_not_allowed", message: "Use POST." } },
+      return problemResponse(
         405,
+        "Method Not Allowed",
+        "method_not_allowed",
+        "Use POST.",
         corsHeaders,
       );
     }
@@ -665,16 +897,20 @@ export function createPaymosInvoiceProxyHandler(
         return authResult;
       }
       if (!authResult) {
-        return jsonResponse(
-          { error: { code: "unauthorized", message: "Proxy request is not authorized." } },
+        return problemResponse(
           401,
+          "Unauthorized",
+          "unauthorized",
+          "Proxy request is not authorized.",
           corsHeaders,
         );
       }
     } catch {
-      return jsonResponse(
-        { error: { code: "authorization_error", message: "Proxy authorization check failed." } },
+      return problemResponse(
         403,
+        "Forbidden",
+        "authorization_error",
+        "Proxy authorization check failed.",
         corsHeaders,
       );
     }
@@ -685,49 +921,52 @@ export function createPaymosInvoiceProxyHandler(
       const rawText = STRICT_UTF8_DECODER.decode(rawBytes);
       const parsed: unknown = JSON.parse(rawText);
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return jsonResponse(
-          { error: { code: "invalid_payload", message: "Request body must be a JSON object." } },
+        return problemResponse(
           400,
+          "Bad Request",
+          "invalid_payload",
+          "Request body must be a JSON object.",
           corsHeaders,
         );
       }
       payload = parsed as ProxyInvoiceRequestPayload;
     } catch (error) {
       if (error instanceof PaymosServerError && error.status === 413) {
-        return jsonResponse({ error: { code: error.code, message: error.message } }, 413, corsHeaders);
+        return problemResponse(
+          413,
+          "Payload Too Large",
+          "payload_too_large",
+          "Request body exceeds the maximum allowed size.",
+          corsHeaders,
+        );
       }
-      return jsonResponse(
-        { error: { code: "invalid_json", message: "Request body must be valid UTF-8 JSON." } },
+      return problemResponse(
         400,
+        "Bad Request",
+        "invalid_json",
+        "Request body must be valid UTF-8 JSON.",
         corsHeaders,
       );
     }
 
     const blockCheck = validatePaymentBlock(payload.block);
     if (!blockCheck.valid || !blockCheck.normalized) {
-      return jsonResponse(
-        {
-          error: {
-            code: "validation_failed",
-            message: "Invalid Paymos payment block configuration.",
-            fields: blockCheck.errors,
-          },
-        },
+      return problemResponse(
         400,
+        "Bad Request",
+        "validation_failed",
+        "Invalid Paymos payment block configuration.",
         corsHeaders,
       );
     }
 
     const block = blockCheck.normalized;
     if (!block.enabled) {
-      return jsonResponse(
-        {
-          error: {
-            code: "payment_block_disabled",
-            message: "Payment block is disabled and cannot create an invoice.",
-          },
-        },
+      return problemResponse(
         400,
+        "Bad Request",
+        "payment_block_disabled",
+        "Payment block is disabled and cannot create an invoice.",
         corsHeaders,
       );
     }
@@ -747,18 +986,12 @@ export function createPaymosInvoiceProxyHandler(
           (options.clock ?? Date.now)() / 1000,
         );
       }
-    } catch (error) {
-      return jsonResponse(
-        {
-          error: {
-            code: "invalid_external_order_id",
-            message:
-              error instanceof Error
-                ? sanitizeErrorMessage(error.message, secretsToRedact, 240)
-                : "Invalid external_order_id.",
-          },
-        },
+    } catch {
+      return problemResponse(
         400,
+        "Bad Request",
+        "invalid_external_order_id",
+        "Invalid external_order_id.",
         corsHeaders,
       );
     }
@@ -786,14 +1019,11 @@ export function createPaymosInvoiceProxyHandler(
       });
 
       if (!isValidPaymosCheckoutUrl(invoice.payment_url)) {
-        return jsonResponse(
-          {
-            error: {
-              code: "invalid_checkout_url",
-              message: "Upstream returned an unexpected checkout URL.",
-            },
-          },
+        return problemResponse(
           502,
+          "Bad Gateway",
+          "invalid_checkout_url",
+          "Upstream returned an unexpected checkout URL.",
           corsHeaders,
         );
       }
@@ -814,20 +1044,20 @@ export function createPaymosInvoiceProxyHandler(
       return jsonResponse(summary, 201, corsHeaders);
     } catch (error) {
       if (error instanceof PaymosServerError) {
-        const status = error.status >= 400 && error.status < 600 ? error.status : 502;
-        const safeMessage =
-          sanitizeErrorMessage(error.message, secretsToRedact, 500) ||
-          "Unable to create Paymos invoice.";
-        const safeCode = sanitizeErrorMessage(error.code, secretsToRedact, 64) || "upstream_error";
-        return jsonResponse(
-          { error: { code: safeCode, message: safeMessage } },
-          status,
+        const mapped = mapUpstreamServerError(error);
+        return problemResponse(
+          mapped.status,
+          mapped.title,
+          mapped.code,
+          mapped.detail,
           corsHeaders,
         );
       }
-      return jsonResponse(
-        { error: { code: "upstream_error", message: "Unable to create Paymos invoice." } },
+      return problemResponse(
         502,
+        "Bad Gateway",
+        "upstream_error",
+        "Unable to create Paymos invoice.",
         corsHeaders,
       );
     }
@@ -863,7 +1093,7 @@ export function createPaymosWebhookHandler(
 
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") {
-      return jsonResponse({ error: { code: "method_not_allowed", message: "Use POST." } }, 405);
+      return problemResponse(405, "Method Not Allowed", "method_not_allowed", "Use POST.");
     }
 
     let rawBytes: Uint8Array;
@@ -871,18 +1101,25 @@ export function createPaymosWebhookHandler(
       rawBytes = await readBoundedBytes(request, maxBodyBytes);
     } catch (error) {
       if (error instanceof PaymosServerError && error.status === 413) {
-        return jsonResponse({ error: { code: error.code, message: error.message } }, 413);
+        return problemResponse(
+          413,
+          "Payload Too Large",
+          "payload_too_large",
+          "Request body exceeds the maximum allowed size.",
+        );
       }
-      return jsonResponse({ error: { code: "read_error", message: "Failed to read webhook body." } }, 400);
+      return problemResponse(400, "Bad Request", "read_error", "Failed to read webhook body.");
     }
 
     let nowSeconds: number;
     try {
       nowSeconds = options.nowSeconds ? options.nowSeconds() : Math.floor(Date.now() / 1000);
     } catch {
-      return jsonResponse(
-        { error: { code: "invalid_timestamp", message: "Clock unavailable for webhook verification." } },
+      return problemResponse(
         401,
+        "Unauthorized",
+        "invalid_signature",
+        "Webhook signature verification failed.",
       );
     }
 
@@ -896,9 +1133,13 @@ export function createPaymosWebhookHandler(
     });
 
     if (!verification.valid) {
-      return jsonResponse(
-        { error: { code: verification.reason, message: verification.message } },
+      // Uniform 401 across all verification failure reasons so unauthenticated callers
+      // cannot distinguish missing/invalid server secret configuration from bad signatures.
+      return problemResponse(
         401,
+        "Unauthorized",
+        "invalid_signature",
+        "Webhook signature verification failed.",
       );
     }
 
@@ -906,9 +1147,11 @@ export function createPaymosWebhookHandler(
     try {
       rawText = STRICT_UTF8_DECODER.decode(rawBytes);
     } catch {
-      return jsonResponse(
-        { error: { code: "invalid_utf8", message: "Webhook payload is not valid UTF-8." } },
+      return problemResponse(
         400,
+        "Bad Request",
+        "invalid_utf8",
+        "Webhook payload is not valid UTF-8.",
       );
     }
 
@@ -916,16 +1159,20 @@ export function createPaymosWebhookHandler(
     try {
       parsed = JSON.parse(rawText);
     } catch {
-      return jsonResponse(
-        { error: { code: "invalid_json", message: "Webhook payload is not valid JSON." } },
+      return problemResponse(
         400,
+        "Bad Request",
+        "invalid_json",
+        "Webhook payload is not valid JSON.",
       );
     }
 
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return jsonResponse(
-        { error: { code: "invalid_payload", message: "Webhook payload must be a JSON object." } },
+      return problemResponse(
         400,
+        "Bad Request",
+        "invalid_payload",
+        "Webhook payload must be a JSON object.",
       );
     }
 
@@ -945,9 +1192,11 @@ export function createPaymosWebhookHandler(
       record.data === null ||
       Array.isArray(record.data)
     ) {
-      return jsonResponse(
-        { error: { code: "invalid_payload", message: "Webhook event envelope is invalid or missing required fields." } },
+      return problemResponse(
         400,
+        "Bad Request",
+        "invalid_payload",
+        "Webhook event envelope is invalid or missing required fields.",
       );
     }
 
@@ -959,7 +1208,16 @@ export function createPaymosWebhookHandler(
       data: record.data as Record<string, unknown>,
     };
 
-    await options.onEvent(event, rawText, verification);
+    try {
+      await options.onEvent(event, rawText, verification);
+    } catch {
+      return problemResponse(
+        500,
+        "Internal Server Error",
+        "webhook_handler_error",
+        "Webhook event processing failed.",
+      );
+    }
     return jsonResponse({ received: true, event_id: event.event_id }, 200);
   };
 }

@@ -10,7 +10,7 @@
 export const PAYMOS_API_BASE_URL = "https://api.paymos.io" as const;
 export const PAYMOS_DASHBOARD_URL = "https://app.paymos.io" as const;
 export const PAYMOS_DOCS_URL = "https://paymos.io/docs/overview" as const;
-export const PAYMOS_USER_AGENT = "paymos-datocms/1.0.0" as const;
+export const PAYMOS_USER_AGENT = "paymos-datocms/1.0.1" as const;
 
 export const PAYMOS_CHECKOUT_ALLOWED_HOSTS = [
   "pay.paymos.io",

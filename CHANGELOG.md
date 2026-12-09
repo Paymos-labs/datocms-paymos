@@ -2,6 +2,14 @@
 
 All notable changes to `datocms-plugin-paymos` are documented in this file.
 
+## [1.0.1] - 2026-12-09
+
+### Security & Changed
+- **RFC 9457 ProblemDetails HTTP errors (`datocms-plugin-paymos/server`)**: Converted every HTTP error response from `createPaymosInvoiceProxyHandler` and `createPaymosWebhookHandler` to canonical RFC 9457 `ProblemDetails` (`Content-Type: application/problem+json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`) with `{ type, title, status, detail, code }` linking to `https://paymos.io/docs/errors/codes#<code>`.
+- **Zero internal exception or config leaks**: Eliminated all runtime `error.message` and `verification.message` propagation into HTTP responses, mapped upstream API errors through a static allowlist/status map, returned uniform `401 invalid_signature` for all webhook signature/configuration/clock verification failures (eliminating secret-presence oracles), and caught throwing `onEvent` handlers cleanly as `500 webhook_handler_error`.
+- **DatoCMS UI proxy client (`proxyClient.ts`)**: Added RFC 9457 ProblemDetails parsing (`detail`, `title`, and `code`, with `Accept: application/json, application/problem+json`) plus graceful fallback for custom merchant proxies using legacy JSON error shapes.
+- Updated `PAYMOS_USER_AGENT` to `paymos-datocms/1.0.1`.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

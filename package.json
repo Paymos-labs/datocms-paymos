@@ -1,6 +1,6 @@
 {
   "name": "datocms-plugin-paymos",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Official Paymos custodial crypto payment gateway plugin for DatoCMS — configure USDT, USDC, USD1, DAI, and gold-backed XAUT checkout blocks, preview invoices via your HTTPS signing proxy, and verify Paymos webhooks.",
   "license": "MIT",
   "private": false,

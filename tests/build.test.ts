@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { PAYMOS_USER_AGENT } from "../src/paymos/catalog.js";
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -64,7 +65,8 @@ describe("DatoCMS Marketplace package integrity and factual compliance", () => {
     };
 
     expect(pkg.name).toBe("datocms-plugin-paymos");
-    expect(pkg.version).toBe("1.0.0");
+    expect(pkg.version).toBe("1.0.1");
+    expect(PAYMOS_USER_AGENT).toBe(`paymos-datocms/${pkg.version}`);
     expect(pkg.license).toBe("MIT");
     expect(pkg.private).toBe(false);
     expect(pkg.homepage).toBe("https://paymos.io/docs/overview");

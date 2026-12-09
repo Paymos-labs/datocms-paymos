@@ -73,6 +73,8 @@ npm install datocms-plugin-paymos
 
 The `datocms-plugin-paymos/server` entrypoint uses only Web Standards (`crypto.subtle`, `TextEncoder`, `fetch`, `Request`, `Response`) with zero runtime dependencies — ready for Next.js App Router, Cloudflare Workers, Remix, Astro, Deno, Bun, or Node.js 20+.
 
+All HTTP error responses from `createPaymosInvoiceProxyHandler` and `createPaymosWebhookHandler` follow Paymos's canonical **RFC 9457 ProblemDetails** format (`Content-Type: application/problem+json; charset=utf-8`) with `{ type, title, status, detail, code }` referencing [Paymos Error Codes](https://paymos.io/docs/errors/codes) and static safe messages that never expose internal exceptions or server configuration state.
+
 #### Checkout Proxy Endpoint (Example: Next.js App Router `app/api/paymos/checkout/route.ts`)
 
 `authorizeRequest` is **required** — `createPaymosInvoiceProxyHandler` refuses to start without an explicit authentication gate. Verify a real server-side proxy token, signed session cookie, or verified DatoCMS current-user token (never rely on the `Origin` header alone, since non-browser HTTP clients can spoof `Origin`):
