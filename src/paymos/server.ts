@@ -5,6 +5,7 @@ import {
   isDepositNetwork,
   isValidFiatCurrencyCode,
   type PaymosDepositNetwork,
+  type PaymosEnvironment,
   type PaymosInvoiceStatus,
 } from "./catalog.js";
 import {
@@ -159,6 +160,10 @@ export interface CreatePaymosProxyHandlerOptions {
 export interface CreatePaymosWebhookHandlerOptions {
   /** Paymos webhook signing secret (`whsec_*`). */
   secret: string;
+  /** Optional Paymos API key (`pk_live_*` / `pk_test_*` / `rk_live_*` / `rk_test_*`) for environment parity enforcement. */
+  apiKey?: string;
+  /** Optional explicit expected environment (`"production"` | `"live"` | `"sandbox"` | `"test"`). */
+  expectedEnvironment?: PaymosEnvironment | "live" | "test";
   /** Replay tolerance in seconds (`0..86400`, default `300`). */
   toleranceSeconds?: number;
   /** Maximum raw webhook body size in bytes (`256..10485760`, default `262144` = 256 KiB). */
@@ -203,6 +208,70 @@ function requireBoundedSafeInteger(
     throw new TypeError(`${name} must be a safe integer between ${min} and ${max}.`);
   }
   return value;
+}
+
+function requireResourceId(value: unknown, fieldName: string): string {
+  if (typeof value !== "string") {
+    throw new TypeError(`${fieldName} is required.`);
+  }
+  const trimmed = value.trim();
+  if (
+    trimmed === "" ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    /[\s\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    throw new TypeError(
+      `${fieldName} must be a non-empty string without ".", "..", whitespace, or control characters.`,
+    );
+  }
+  return trimmed;
+}
+
+function inferExpectedIsTestFromApiKey(apiKey: unknown): boolean | null {
+  if (typeof apiKey !== "string") return null;
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith("pk_live_") || trimmed.startsWith("rk_live_")) return false;
+  if (trimmed.startsWith("pk_test_") || trimmed.startsWith("rk_test_")) return true;
+  return null;
+}
+
+function inferExpectedIsTestFromSecret(secret: unknown): boolean | null {
+  if (typeof secret !== "string") return null;
+  const trimmed = secret.trim();
+  if (trimmed.startsWith("whsec_live_")) return false;
+  if (trimmed.startsWith("whsec_test_")) return true;
+  return null;
+}
+
+function inferExpectedIsTestFromEnvironment(environment: unknown): boolean | null {
+  if (typeof environment !== "string") return null;
+  const normalized = environment.trim().toLowerCase();
+  if (normalized === "live" || normalized === "production") return false;
+  if (normalized === "sandbox" || normalized === "test") return true;
+  return null;
+}
+
+function resolveExpectedWebhookIsTest(input: {
+  readonly apiKey?: unknown;
+  readonly expectedEnvironment?: unknown;
+  readonly secret?: unknown;
+}): { readonly ok: true; readonly expectedIsTest: boolean | null } | { readonly ok: false } {
+  const fromKey = inferExpectedIsTestFromApiKey(input.apiKey);
+  const fromEnv = inferExpectedIsTestFromEnvironment(input.expectedEnvironment);
+  const fromSecret = inferExpectedIsTestFromSecret(input.secret);
+
+  const sources = [fromKey, fromEnv, fromSecret].filter((v): v is boolean => v !== null);
+  if (sources.length === 0) {
+    return { ok: true, expectedIsTest: null };
+  }
+  const expected = sources[0]!;
+  for (let i = 1; i < sources.length; i += 1) {
+    if (sources[i] !== expected) {
+      return { ok: false };
+    }
+  }
+  return { ok: true, expectedIsTest: expected };
 }
 
 function requirePaymentApiKey(value: unknown): string {
@@ -764,19 +833,15 @@ export class PaymosServerClient {
   }
 
   async getInvoice(invoiceId: string): Promise<PaymosInvoiceResponse> {
-    if (typeof invoiceId !== "string" || invoiceId.trim() === "") {
-      throw new TypeError("invoiceId is required.");
-    }
+    const id = requireResourceId(invoiceId, "invoiceId");
     return this.request<PaymosInvoiceResponse>(
       "GET",
-      `/v1/invoices/${encodePathSegment(invoiceId.trim())}`,
+      `/v1/invoices/${encodePathSegment(id)}`,
     );
   }
 
   async cancelInvoice(invoiceId: string, reason: string): Promise<PaymosInvoiceResponse> {
-    if (typeof invoiceId !== "string" || invoiceId.trim() === "") {
-      throw new TypeError("invoiceId is required.");
-    }
+    const id = requireResourceId(invoiceId, "invoiceId");
     if (typeof reason !== "string") {
       throw new TypeError("reason must be a string.");
     }
@@ -786,7 +851,7 @@ export class PaymosServerClient {
     }
     return this.request<PaymosInvoiceResponse>(
       "POST",
-      `/v1/invoices/${encodePathSegment(invoiceId.trim())}/cancel`,
+      `/v1/invoices/${encodePathSegment(id)}/cancel`,
       { reason: trimmedReason },
     );
   }
@@ -1091,6 +1156,15 @@ export function createPaymosWebhookHandler(
     MAX_WEBHOOK_TOLERANCE_SECONDS,
   );
 
+  if (
+    options.expectedEnvironment !== undefined &&
+    inferExpectedIsTestFromEnvironment(options.expectedEnvironment) === null
+  ) {
+    throw new TypeError(
+      'expectedEnvironment must be "production", "live", "sandbox", or "test" when provided.',
+    );
+  }
+
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") {
       return problemResponse(405, "Method Not Allowed", "method_not_allowed", "Use POST.");
@@ -1207,6 +1281,35 @@ export function createPaymosWebhookHandler(
       occurred_at: record.occurred_at,
       data: record.data as Record<string, unknown>,
     };
+
+    const envResolution = resolveExpectedWebhookIsTest({
+      apiKey: options.apiKey,
+      expectedEnvironment: options.expectedEnvironment,
+      secret: options.secret,
+    });
+    if (!envResolution.ok) {
+      return problemResponse(
+        403,
+        "Forbidden",
+        "environment_mismatch",
+        "Webhook signing secret conflicts with configured Paymos environment.",
+      );
+    }
+    if (envResolution.expectedIsTest !== null) {
+      const hasOwnIsTest = Object.prototype.hasOwnProperty.call(event.data, "is_test");
+      if (
+        !hasOwnIsTest ||
+        typeof event.data.is_test !== "boolean" ||
+        event.data.is_test !== envResolution.expectedIsTest
+      ) {
+        return problemResponse(
+          403,
+          "Forbidden",
+          "environment_mismatch",
+          "Webhook event environment does not match configured Paymos environment.",
+        );
+      }
+    }
 
     try {
       await options.onEvent(event, rawText, verification);

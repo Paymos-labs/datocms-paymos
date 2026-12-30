@@ -310,9 +310,22 @@ export function rfc3986Encode(value: string): string {
 }
 
 /**
- * Encodes a single URI path segment using RFC 3986 rules.
+ * Encodes a single URI path segment using RFC 3986 rules while rejecting empty,
+ * whitespace, control characters, and `.` / `..` dot-segments.
  */
 export function encodePathSegment(value: string): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.trim() === "" ||
+    /[\s\u0000-\u001f\u007f]/.test(value) ||
+    value === "." ||
+    value === ".."
+  ) {
+    throw new TypeError(
+      'Path segment must be a non-empty string without whitespace, control characters, or "." / ".." dot-segments.',
+    );
+  }
   return rfc3986Encode(value);
 }
 
@@ -472,10 +485,11 @@ export async function signRequest(input: SignRequestInput): Promise<SignedReques
     typeof input.path !== "string" ||
     !input.path.startsWith("/") ||
     CONTROL_CHARS_RE.test(input.path) ||
-    /[?#\s]/.test(input.path)
+    /[?#\s]/.test(input.path) ||
+    /(?:^|\/)\.\.?(?:\/|$)/.test(input.path)
   ) {
     throw new TypeError(
-      "Request path must start with '/' and must not contain '?', '#', whitespace, or control characters.",
+      "Request path must start with '/' and must not contain dot-segments, '?', '#', whitespace, or control characters.",
     );
   }
 

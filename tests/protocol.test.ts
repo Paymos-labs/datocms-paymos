@@ -23,6 +23,7 @@ import {
   canonicalizeQuery,
   computeBodyHash,
   constantTimeEqual,
+  encodePathSegment,
   isValidDecimalAmount,
   isValidPaymosBaseUrl,
   isValidPaymosCheckoutUrl,
@@ -434,7 +435,7 @@ describe("Paymos HMAC-SHA256 request signing conformance vectors (contract.json)
       ).rejects.toThrow(TypeError);
     }
 
-    for (const badPath of ["v1/time", "/v1/time?a=1", "/v1/time#frag", "/v1/time\r\n"]) {
+    for (const badPath of ["v1/time", "/v1/time?a=1", "/v1/time#frag", "/v1/time\r\n", "/v1/invoices/.", "/v1/invoices/..", "/v1/invoices/../balances"]) {
       await expect(
         signRequest({
           apiKey: "pk_test_key",
@@ -444,6 +445,13 @@ describe("Paymos HMAC-SHA256 request signing conformance vectors (contract.json)
           path: badPath,
         }),
       ).rejects.toThrow(TypeError);
+    }
+
+    // R10-A4-10: encodePathSegment rejects '.', '..', empty, whitespace, and control chars while preserving a/b -> a%2Fb
+    expect(encodePathSegment("a/b")).toBe("a%2Fb");
+    expect(encodePathSegment("inv_123")).toBe("inv_123");
+    for (const badSeg of ["", "   ", ".", "..", "inv 1", "inv\n1", "inv\r\n1"]) {
+      expect(() => encodePathSegment(badSeg), JSON.stringify(badSeg)).toThrow(TypeError);
     }
   });
 });

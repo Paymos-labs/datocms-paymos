@@ -466,9 +466,13 @@ describe("Companion server module (src/paymos/server.ts)", () => {
     const seenEvents: string[] = [];
     const secret = "whsec_test_secret";
     const rawBody =
-      '{"event_id":"evt_123","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_123"}}';
-    const dualHeader =
-      "t=1700000000,v1=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,v1=8f62822925c2d12af1b822edcc1e9392ce064c20d003cbbc11f131485348005b";
+      '{"event_id":"evt_123","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_123","is_test":true}}';
+    const dualHeader = await buildWebhookSignatureHeader({
+      secret: "whsec_other_previous",
+      secondarySecret: secret,
+      timestamp: 1700000000,
+      rawBody,
+    });
 
     const handler = createPaymosWebhookHandler({
       secret,
@@ -818,7 +822,7 @@ describe("Companion server module (src/paymos/server.ts)", () => {
     const CANARY = "CANARY_WEBHOOK_SECRET_7744";
     const secret = "whsec_test_secret";
     const validBody =
-      '{"event_id":"evt_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1"}}';
+      '{"event_id":"evt_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1","is_test":true}}';
     const validHeader = await buildWebhookSignatureHeader({
       secret,
       timestamp: 1700000000,
@@ -1075,5 +1079,148 @@ describe("Companion server module (src/paymos/server.ts)", () => {
       expectedDetail: "Webhook event processing failed.",
       forbiddenSubstrings: [CANARY, "DB error", "hunter2"],
     });
+  });
+
+  it("R10-A4-10 & R10-A4-07: rejects dot-segment invoiceIds and enforces whsec_*/apiKey/expectedEnvironment + strict boolean data.is_test parity", async () => {
+    const fetchSpy = vi.fn<typeof globalThis.fetch>(async () => new Response("{}", { status: 200 }));
+    const client = new PaymosServerClient({
+      apiKey: "pk_live_123456",
+      apiSecret: "sk_live_secret",
+      fetch: fetchSpy,
+    });
+
+    for (const badId of [".", "..", " . ", " .. ", "inv 1", "inv\n1"]) {
+      await expect(client.getInvoice(badId)).rejects.toThrow(TypeError);
+      await expect(client.cancelInvoice(badId, "customer requested")).rejects.toThrow(TypeError);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    expect(() =>
+      createPaymosWebhookHandler({
+        secret: "whsec_live_1",
+        expectedEnvironment: "staging" as unknown as "production",
+        onEvent: () => {},
+      }),
+    ).toThrow(TypeError);
+
+    const makeReq = async (secret: string, data: Record<string, unknown>, eventId = "evt_env") => {
+      const body = JSON.stringify({
+        event_id: eventId,
+        event_type: "invoice.paid",
+        version: 1,
+        occurred_at: 1700000000,
+        data,
+      });
+      const header = await buildWebhookSignatureHeader({
+        secret,
+        timestamp: 1700000000,
+        rawBody: body,
+      });
+      return new Request("https://shop.example.com/api/paymos/webhook", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [PAYMOS_WEBHOOK_SIGNATURE_HEADER]: header,
+        },
+        body,
+      });
+    };
+
+    // 1. whsec_live_* enforces strict boolean is_test === false
+    const liveOnEvent = vi.fn();
+    const liveHandler = createPaymosWebhookHandler({
+      secret: "whsec_live_prod",
+      nowSeconds: () => 1700000000,
+      onEvent: liveOnEvent,
+    });
+
+    for (const badData of [
+      { invoice_id: "inv_1", is_test: true },
+      { invoice_id: "inv_2" },
+      { invoice_id: "inv_3", is_test: null },
+      { invoice_id: "inv_4", is_test: "false" },
+      { invoice_id: "inv_5", is_test: 0 },
+      { invoice_id: "inv_6", is_test: 1 },
+    ]) {
+      const res = await liveHandler(await makeReq("whsec_live_prod", badData));
+      await expectProblemResponse(res, 403, "environment_mismatch", {
+        expectedTitle: "Forbidden",
+      });
+    }
+    expect(liveOnEvent).not.toHaveBeenCalled();
+
+    const liveOk = await liveHandler(
+      await makeReq("whsec_live_prod", { invoice_id: "inv_ok", is_test: false }),
+    );
+    expect(liveOk.status).toBe(200);
+    expect(liveOnEvent).toHaveBeenCalledTimes(1);
+
+    // 2. Unprefixed secret + apiKey / expectedEnvironment enforces strict boolean parity
+    const keyedOnEvent = vi.fn();
+    const keyedHandler = createPaymosWebhookHandler({
+      secret: "whsec_generic_custom",
+      apiKey: "pk_live_abc",
+      nowSeconds: () => 1700000000,
+      onEvent: keyedOnEvent,
+    });
+    const keyedMismatch = await keyedHandler(
+      await makeReq("whsec_generic_custom", { invoice_id: "inv_1", is_test: true }),
+    );
+    await expectProblemResponse(keyedMismatch, 403, "environment_mismatch", {
+      expectedTitle: "Forbidden",
+    });
+    expect(keyedOnEvent).not.toHaveBeenCalled();
+
+    const keyedOk = await keyedHandler(
+      await makeReq("whsec_generic_custom", { invoice_id: "inv_1", is_test: false }),
+    );
+    expect(keyedOk.status).toBe(200);
+    expect(keyedOnEvent).toHaveBeenCalledTimes(1);
+
+    // 3. Conflicting apiKey (pk_live_*) vs secret (whsec_test_*) fails closed 403 for both true & false
+    const conflictOnEvent = vi.fn();
+    const conflictHandler = createPaymosWebhookHandler({
+      secret: "whsec_test_conflict",
+      apiKey: "pk_live_conflict",
+      nowSeconds: () => 1700000000,
+      onEvent: conflictOnEvent,
+    });
+    for (const flag of [true, false]) {
+      const res = await conflictHandler(
+        await makeReq("whsec_test_conflict", { invoice_id: "inv_c", is_test: flag }),
+      );
+      await expectProblemResponse(res, 403, "environment_mismatch", {
+        expectedTitle: "Forbidden",
+      });
+    }
+    expect(conflictOnEvent).not.toHaveBeenCalled();
+
+    // 4. Conflicting expectedEnvironment ("production") vs secret ("whsec_test_*") fails closed 403
+    const envConflictHandler = createPaymosWebhookHandler({
+      secret: "whsec_test_conflict2",
+      expectedEnvironment: "production",
+      nowSeconds: () => 1700000000,
+      onEvent: conflictOnEvent,
+    });
+    const envConflictRes = await envConflictHandler(
+      await makeReq("whsec_test_conflict2", { invoice_id: "inv_c2", is_test: true }),
+    );
+    await expectProblemResponse(envConflictRes, 403, "environment_mismatch", {
+      expectedTitle: "Forbidden",
+    });
+    expect(conflictOnEvent).not.toHaveBeenCalled();
+
+    // 5. Generic unprefixed secret without apiKey/expectedEnvironment remains backwards compatible
+    const legacyOnEvent = vi.fn();
+    const legacyHandler = createPaymosWebhookHandler({
+      secret: "whsec_generic_legacy",
+      nowSeconds: () => 1700000000,
+      onEvent: legacyOnEvent,
+    });
+    const legacyOk = await legacyHandler(
+      await makeReq("whsec_generic_legacy", { invoice_id: "inv_legacy" }),
+    );
+    expect(legacyOk.status).toBe(200);
+    expect(legacyOnEvent).toHaveBeenCalledTimes(1);
   });
 });
