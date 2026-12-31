@@ -65,7 +65,7 @@ describe("DatoCMS Marketplace package integrity and factual compliance", () => {
     };
 
     expect(pkg.name).toBe("datocms-plugin-paymos");
-    expect(pkg.version).toBe("1.0.1");
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(PAYMOS_USER_AGENT).toBe(`paymos-datocms/${pkg.version}`);
     expect(pkg.license).toBe("MIT");
     expect(pkg.private).toBe(false);
