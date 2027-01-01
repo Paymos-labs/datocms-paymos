@@ -4,6 +4,11 @@ All notable changes to `datocms-plugin-paymos` are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.5] - 2027-01-01
+
+- fix(plugins): enable npm OIDC trusted publishing across 28 npm packages [release:patch]
+- ci(plugins): add npm OIDC publish workflows for 28 live npm packages
+
 ## [1.0.4] - 2026-12-31
 
 - fix(ecosystem): fix remaining 4 Tier-2 CI failures (better-auth, datocms, frappe, raycast)
